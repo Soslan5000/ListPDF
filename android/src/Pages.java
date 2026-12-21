@@ -160,6 +160,7 @@ final class Pages extends View {
                     if(gen!=generation)return;
                     ratios.put(-1,aspect);ratios.put(selected,aspect);
                     page=selected;count=size;offset=at;zoom=clamp(z,1,5);x=horizontal;
+                    host.library.remember(uri);
                     message="";
                     if(getWidth()>0)move(0,0);else host.changed();
                     invalidate();

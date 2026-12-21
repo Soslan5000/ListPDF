@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.soslan5000.listpdf" android:versionCode="1" android:versionName="1.0">
+    package="io.github.soslan5000.listpdf" android:versionCode="2" android:versionName="1.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <application android:label="Лист PDF" android:allowBackup="false" android:icon="@drawable/book"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

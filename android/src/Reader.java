@@ -30,9 +30,10 @@ public final class Reader extends Activity {
     final Handler main=new Handler(Looper.getMainLooper());
     final Runnable saveLater=this::save;
     SharedPreferences prefs;
+    Library library;
     Pages pages;
     LinearLayout root,top,foot,empty;
-    TextView title,number,mode;
+    TextView title,number,mode,chapters;
     Uri active;
     int theme;
     boolean hidden;
@@ -66,10 +67,11 @@ public final class Reader extends Activity {
         theme=prefs.getInt("theme",2);
         root=line(true);top=line(false);foot=line(false);
         root.addView(top,-1,-2);
+        button(top,"☰","Библиотека",48,()->library.show()).setTextSize(21);
         title=button(top,"Лист PDF","Открытые вкладки",0,this::books);
-        title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);title.setPadding(dp(14),0,0,0);
+        title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);title.setPadding(0,0,0,0);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        button(top,"Главы","Оглавление и поиск",68,()->extract(-1));
+        chapters=button(top,"Главы","Оглавление и поиск",68,()->extract(-1));
         button(top,"Аа","Цвет бумаги",48,this::palette).setTextSize(18);
         button(top,"+","Открыть PDF",48,this::choose).setTextSize(26);
         pages=new Pages(this);pages.feed=prefs.getBoolean("feed",true);
@@ -80,6 +82,7 @@ public final class Reader extends Activity {
         TextView intro=label("Откройте книгу, чтобы начать чтение.\nМесто сохранится автоматически.",15);
         intro.setPadding(dp(16),dp(12),dp(16),dp(26));empty.addView(intro);
         button(empty,"Открыть PDF","Выбрать одну или несколько книг",180,this::choose);
+        button(empty,"Библиотека","Папки и недавние книги",180,()->library.show());
         root.addView(foot,-1,-2);
         button(foot,"‹","Предыдущая страница",48,()->pages.go(pages.page-1)).setTextSize(30);
         number=button(foot,"","Перейти на страницу",0,this::jump);
@@ -97,6 +100,7 @@ public final class Reader extends Activity {
             JSONArray list=new JSONArray(prefs.getString("tabs","[]"));
             for(int i=0;i<list.length();i++)tabs.add(Uri.parse(list.getString(i)));
         }catch(JSONException ignored){}
+        library=new Library(this);
         Uri saved=Uri.parse(prefs.getString("active",""));
         if(state!=null||!external(getIntent()))select(tabs.contains(saved)?saved:tabs.isEmpty()?null:tabs.get(0));
     }
@@ -172,6 +176,10 @@ public final class Reader extends Activity {
     }
     @Override protected void onActivityResult(int code,int result,Intent i){
         super.onActivityResult(code,result,i);
+        if(code==Library.PICK){
+            if(result==RESULT_OK&&i!=null)library.picked(i.getData());
+            return;
+        }
         if(code!=1||result!=RESULT_OK||i==null)return;
         Uri uri=i.getData();
         if(i.getClipData()!=null){
@@ -185,12 +193,19 @@ public final class Reader extends Activity {
     void add(Uri u){
         try{getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
         catch(SecurityException ignored){}
-        if(!tabs.contains(u))tabs.add(u);
         String name=u.getLastPathSegment();
         try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
             if(c!=null&&c.moveToFirst())name=c.getString(0);
         }catch(Exception ignored){}
-        if(name!=null)prefs.edit().putString("name"+u,name.replaceFirst("(?i)\\.pdf$","")).apply();
+        addTab(u,name==null?"PDF":Catalog.title(name));
+    }
+    void addTab(Uri u,String name){
+        Uri key=Catalog.key(u);
+        if(!tabs.contains(u)){
+            tabs.removeIf(t->Catalog.key(t).equals(key));
+            tabs.add(u);
+        }
+        prefs.edit().putString("name"+u,name).apply();
     }
     String name(Uri u){return prefs.getString("name"+u,"PDF");}
     void select(Uri u){
@@ -199,8 +214,9 @@ public final class Reader extends Activity {
         boolean book=u!=null;
         updateTitle();
         pages.setVisibility(book?View.VISIBLE:View.GONE);foot.setVisibility(pages.getVisibility());
-        empty.setVisibility(book?View.GONE:View.VISIBLE);top.getChildAt(1).setEnabled(book);
-        pages.open(u,prefs.getInt("p"+u,0),prefs.getFloat("y"+u,0),prefs.getFloat("z"+u,1),prefs.getFloat("x"+u,0));
+        empty.setVisibility(book?View.GONE:View.VISIBLE);chapters.setEnabled(book);
+        Uri key=book?Catalog.key(u):null;
+        pages.open(u,prefs.getInt("p"+key,0),prefs.getFloat("y"+key,0),prefs.getFloat("z"+key,1),prefs.getFloat("x"+key,0));
         changed();save();
     }
     void updateTitle(){
@@ -218,8 +234,7 @@ public final class Reader extends Activity {
             item.setPadding(dp(20),0,0,0);
             TextView close=button(row,"×","Закрыть "+name(u),52,()->{
                 d.dismiss();int i=tabs.indexOf(u);tabs.remove(u);
-                try{getContentResolver().releasePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
-                catch(SecurityException ignored){}
+                library.releaseIfUnused(u);
                 if(u.equals(active))select(tabs.isEmpty()?null:tabs.get(Math.min(i,tabs.size()-1)));
                 else{updateTitle();save();}
             });close.setTextSize(23);close.setTextColor(item.getCurrentTextColor());
@@ -238,8 +253,11 @@ public final class Reader extends Activity {
         JSONArray list=new JSONArray(); for(Uri u:tabs)list.put(u.toString());
         SharedPreferences.Editor ed=prefs.edit().putBoolean("feed",pages.feed).putInt("theme",theme)
             .putString("active",active==null?"":active.toString()).putString("tabs",list.toString());
-        if(active!=null&&pages.count>0)ed.putInt("p"+active,pages.page).putFloat("y"+active,pages.offset)
-            .putFloat("z"+active,pages.zoom).putFloat("x"+active,pages.x);
+        if(active!=null&&pages.count>0){
+            Uri key=Catalog.key(active);
+            ed.putInt("count"+key,pages.count).putInt("p"+key,pages.page).putFloat("y"+key,pages.offset)
+                .putFloat("z"+key,pages.zoom).putFloat("x"+key,pages.x);
+        }
         ed.apply();
     }
     void failed(String message){
@@ -311,8 +329,8 @@ public final class Reader extends Activity {
         int at=0;for(int i=0;i<index.size();i++)if(index.get(i).page<=pages.page)at=i;
         list.setSelection(at);
     }
-    @Override protected void onStop(){pages.trim();super.onStop();}
-    @Override protected void onStart(){super.onStart();pages.invalidate();}
+    @Override protected void onStop(){library.stop();pages.trim();super.onStop();}
+    @Override protected void onStart(){super.onStart();pages.invalidate();library.start();}
     @Override protected void onPause(){save();super.onPause();}
-    @Override protected void onDestroy(){task++;analysis.shutdownNow();pages.dispose();main.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onDestroy(){task++;library.destroy();analysis.shutdownNow();pages.dispose();main.removeCallbacksAndMessages(null);super.onDestroy();}
 }
