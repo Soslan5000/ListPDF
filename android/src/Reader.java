@@ -72,7 +72,7 @@ public final class Reader extends Activity {
         title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);title.setPadding(0,0,0,0);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         chapters=button(top,"Главы","Оглавление и поиск",68,()->extract(-1));
-        button(top,"Аа","Цвет бумаги",48,this::palette).setTextSize(18);
+        button(top,"Аа","Шрифт и цвет бумаги",48,this::palette).setTextSize(18);
         button(top,"+","Открыть PDF",48,this::choose).setTextSize(26);
         pages=new Pages(this);pages.feed=prefs.getBoolean("feed",true);
         root.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
@@ -84,9 +84,10 @@ public final class Reader extends Activity {
         button(empty,"Открыть PDF","Выбрать одну или несколько книг",180,this::choose);
         button(empty,"Библиотека","Папки и недавние книги",180,()->library.show());
         root.addView(foot,-1,-2);
-        button(foot,"‹","Предыдущая страница",48,()->pages.go(pages.page-1)).setTextSize(30);
+        button(foot,"‹","Назад",48,()->pages.turn(-1)).setTextSize(30);
         number=button(foot,"","Перейти на страницу",0,this::jump);
-        button(foot,"›","Следующая страница",48,()->pages.go(pages.page+1)).setTextSize(30);
+        number.setSingleLine(false);number.setMaxLines(2);
+        button(foot,"›","Вперёд",48,()->pages.turn(1)).setTextSize(30);
         mode=button(foot,"","Способ листания",110,this::layoutMode);
         root.setOnApplyWindowInsetsListener((v,in)->{
             v.setPadding(in.getSystemWindowInsetLeft(),in.getSystemWindowInsetTop(),
@@ -122,20 +123,48 @@ public final class Reader extends Activity {
             AlertDialog.THEME_DEVICE_DEFAULT_LIGHT).setTitle(name);
     }
     void palette(){
-        dialog("Цвет бумаги").setSingleChoiceItems(styles,theme,(d,i)->{
+        AlertDialog.Builder menu=dialog("Оформление").setSingleChoiceItems(styles,theme,(d,i)->{
             theme=i;paint();save();d.dismiss();
-        }).show();
+        });
+        if(pages.flow.enabled){
+            LinearLayout settings=line(true),row=line(false);
+            TextView size=label("Размер текста · "+pages.flow.size,16);
+            size.setTextColor(colors[theme][1]);
+            settings.setBackgroundColor(colors[theme][0]);
+            settings.setPadding(dp(8),dp(16),dp(8),dp(6));settings.addView(size,-1,-2);
+            SeekBar slider=new SeekBar(this);
+            slider.setMax(Reflow.MAX-Reflow.MIN);slider.setProgress(pages.flow.size-Reflow.MIN);
+            slider.setContentDescription("Размер текста");
+            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(SeekBar b,int i,boolean user){
+                    pages.setFont(i+Reflow.MIN);size.setText("Размер текста · "+pages.flow.size);
+                }
+                public void onStartTrackingTouch(SeekBar b){}
+                public void onStopTrackingTouch(SeekBar b){}
+            });
+            button(row,"А−","Уменьшить текст",54,()->slider.incrementProgressBy(-1)).setTextColor(colors[theme][3]);
+            row.addView(slider,new LinearLayout.LayoutParams(0,dp(48),1));
+            button(row,"А+","Увеличить текст",54,()->slider.incrementProgressBy(1)).setTextColor(colors[theme][3]);
+            settings.addView(row,-1,-2);
+            menu.setView(settings).setPositiveButton("Готово",(d,i)->save());
+        }else if(pages.count>0){
+            menu.setNeutralButton("Крупный текст",(d,i)->{pages.setMode(2);save();palette();});
+        }
+        menu.show();
     }
     void layoutMode(){
-        dialog("Чтение").setSingleChoiceItems(new String[]{"Страницы · касание края","Лента · прокрутка вверх и вниз"},
-            pages.feed?1:0,(d,i)->{
-                if(pages.feed!=(i==1)){pages.feed=i==1;pages.zoom=1;pages.go(pages.page);save();}
-                d.dismiss();
-            }).setNeutralButton("Сбросить масштаб",(d,i)->{pages.zoom=1;pages.move(0,0);})
-            .setPositiveButton("Подсказки",(d,i)->tips()).show();
+        int selected=pages.flow.enabled?2:pages.feed?1:0;
+        AlertDialog.Builder menu=dialog("Чтение").setSingleChoiceItems(
+            new String[]{"Страницы · оригинал PDF","Лента · прокрутка","Текст · крупный шрифт"},selected,(d,i)->{
+                pages.setMode(i);save();d.dismiss();
+                if(i==2)Toast.makeText(this,"Размер шрифта — Аа или двумя пальцами",Toast.LENGTH_SHORT).show();
+            }).setPositiveButton("Подсказки",(d,i)->tips());
+        if(pages.flow.enabled)menu.setNeutralButton("Шрифт",(d,i)->palette());
+        else menu.setNeutralButton("Сбросить масштаб",(d,i)->{pages.zoom=1;pages.move(0,0);});
+        menu.show();
     }
     void tips(){
-        dialog("Жесты").setMessage("Края — назад и вперёд. Центр — скрыть или вернуть панели.\n\nДва пальца меняют масштаб. Удерживайте страницу, чтобы выделить и скопировать текст.\n\nНажмите на название книги для смены вкладки или на номер страницы для перехода.")
+        dialog("Жесты").setMessage("Края — назад и вперёд. Центр — скрыть или вернуть панели. Два пальца меняют масштаб или шрифт.\n\nВ режиме «Текст» одна страница PDF занимает несколько экранов. Листайте касанием или свайпом. Точка на полях отмечает строку после смены размера. Если текста нет, появится оригинал.\n\nУдерживайте страницу для копирования. Нажмите на название книги для смены вкладки или на номер для перехода по PDF.")
             .setPositiveButton("Понятно",null).show();
     }
     void toggleBars(){
@@ -151,7 +180,7 @@ public final class Reader extends Activity {
         EditText input=new EditText(this);input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setText(String.valueOf(pages.page+1));input.selectAll();input.setGravity(Gravity.CENTER);
         input.setTextColor(theme==3?Color.WHITE:Color.BLACK);
-        AlertDialog d=dialog("Страница 1 – "+pages.count).setView(input)
+        AlertDialog d=dialog("Страница PDF 1 – "+pages.count).setView(input)
             .setPositiveButton("Перейти",null).setNegativeButton("Отмена",null).show();
         d.getButton(-1).setOnClickListener(v->{
             try{
@@ -243,8 +272,9 @@ public final class Reader extends Activity {
     }
     void changed(){
         String progress=pages.count==0?"…":(pages.page+1)+" / "+pages.count;
+        if(pages.flow.enabled&&pages.count>0)progress="PDF "+progress+"\n"+pages.flow.position();
         if(!progress.contentEquals(number.getText()))number.setText(progress);
-        String style=pages.feed?"Лента  ▾":"Страницы  ▾";
+        String style=pages.flow.enabled?"Текст  ▾":pages.feed?"Лента  ▾":"Страницы  ▾";
         if(!style.contentEquals(mode.getText()))mode.setText(style);
         main.removeCallbacks(saveLater);main.postDelayed(saveLater,600);
     }
@@ -252,9 +282,14 @@ public final class Reader extends Activity {
         main.removeCallbacks(saveLater);
         JSONArray list=new JSONArray(); for(Uri u:tabs)list.put(u.toString());
         SharedPreferences.Editor ed=prefs.edit().putBoolean("feed",pages.feed).putInt("theme",theme)
+            .putInt("fontSp",pages.flow.size)
             .putString("active",active==null?"":active.toString()).putString("tabs",list.toString());
         if(active!=null&&pages.count>0){
             Uri key=Catalog.key(active);
+            ed.putBoolean("reflow"+key,pages.flow.enabled).putInt("char"+key,pages.flow.anchor);
+            if(pages.flow.enabled&&pages.flow.screens()>0)
+                ed.putFloat("screenFraction"+key,pages.flow.fraction());
+            else if(!pages.flow.loading||prefs.getInt("p"+key,-1)!=pages.page)ed.remove("screenFraction"+key);
             ed.putInt("count"+key,pages.count).putInt("p"+key,pages.page).putFloat("y"+key,pages.offset)
                 .putFloat("z"+key,pages.zoom).putFloat("x"+key,pages.x);
         }
@@ -269,12 +304,14 @@ public final class Reader extends Activity {
         if(p<0&&index!=null){contents();return;}
         final int job=++task;
         Uri uri=active;
+        boolean share=pages.flow.enabled;
         AlertDialog wait=dialog(p<0?"Ищу главы…":"Читаю текст…")
             .setMessage(p<0?"Проверяю закладки, оглавление и заголовки книги.":"Обрабатываю страницу "+(p+1))
             .setNegativeButton("Отмена",(d,i)->task++).setOnCancelListener(d->task++).show();
         analysis.execute(()->{
             List<Entry> chapters=null;String text=null;
-            try(PDDocument doc=BookText.open(this,uri)){
+            try(PDDocument own=share?null:BookText.open(this,uri)){
+                PDDocument doc=share?pages.flow.document(uri):own;
                 if(p<0)chapters=BookText.chapters(doc,()->job!=task);
                 else text=BookText.text(doc,p);
             }catch(Exception|LinkageError|OutOfMemoryError e){android.util.Log.w("ListPDF",e.getClass().getSimpleName());}
@@ -329,8 +366,8 @@ public final class Reader extends Activity {
         int at=0;for(int i=0;i<index.size();i++)if(index.get(i).page<=pages.page)at=i;
         list.setSelection(at);
     }
-    @Override protected void onStop(){library.stop();pages.trim();super.onStop();}
+    @Override protected void onStop(){library.stop();pages.trim();pages.flow.release();super.onStop();}
     @Override protected void onStart(){super.onStart();pages.invalidate();library.start();}
     @Override protected void onPause(){save();super.onPause();}
-    @Override protected void onDestroy(){task++;library.destroy();analysis.shutdownNow();pages.dispose();main.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onDestroy(){task++;library.destroy();pages.dispose();analysis.shutdown();main.removeCallbacksAndMessages(null);super.onDestroy();}
 }

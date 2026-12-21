@@ -198,7 +198,7 @@ final class Library {
                 String detail=cursor.getString(3);
                 if(recent)detail=pages>0?"Стр. "+(n+1)+" из "+pages:"PDF";
                 views[1].setText(detail);
-                views[2].setText(progress(n,pages));
+                views[2].setText(progress(n,pages,prefs.getFloat("screenFraction"+key,-1)));
             }
         };
         list.setAdapter(adapter);
@@ -227,8 +227,12 @@ final class Library {
         sheet.show();load();
     }
     static String progress(int index,int pages){
+        return progress(index,pages,-1);
+    }
+    static String progress(int index,int pages,float fraction){
         if(pages<=0)return "";
-        int percent=index>=pages-1?100:(int)(100L*Math.max(0,index)/pages);
+        boolean end=index>=pages-1&&(fraction<0||fraction>=1);
+        int percent=end?100:Math.min(99,(int)(100.0*(Math.max(0,index)+Math.max(0,fraction))/pages));
         return percent+"%";
     }
     private void style(TextView button,boolean active){

@@ -23,9 +23,10 @@ final class BookText {
         }
         private static float center(TextPosition t){return t.getYDirAdj()-t.getHeightDir()/2;}
         // Column order in a scanned text layer often places page numbers far from their titles.
-        List<String> lines(PDPage page) throws IOException {
+        List<String> lines(PDPage page,FlowText.Builder flow) throws IOException {
             glyphs.clear();
             if(page.hasContents())processPage(page);
+            if(flow!=null&&glyphs.size()>=30000)throw new IOException("Complex page");
             glyphs.sort(Comparator.comparingDouble(Rows::center));
             List<String> lines=new ArrayList<>();
             for(int i=0;i<glyphs.size();){
@@ -42,7 +43,13 @@ final class BookText {
                     text.append(t.getUnicode());
                     right=t.getXDirAdj()+t.getWidthDirAdj();
                 }
-                lines.add(text.toString());i=end;
+                if(flow==null)lines.add(text.toString());
+                else{
+                    float width=Math.max(1,first.getPageWidth()),height=Math.max(1,first.getPageHeight());
+                    flow.add(text.toString(),row.get(0).getXDirAdj()/width,right/width,
+                        first.getYDirAdj()/height,h/height);
+                }
+                i=end;
             }
             glyphs.clear();
             return lines;
@@ -77,7 +84,7 @@ final class BookText {
         for(int[] range:ranges){
             for(int i=range[0];i<range[1];i++){
                 if(cancel.getAsBoolean())return Collections.emptyList();
-                try{scan.inspect(i,reader.lines(doc.getPage(i)));}
+                try{scan.inspect(i,reader.lines(doc.getPage(i),null));}
                 catch(IOException|RuntimeException ignored){}
                 if(!scan.rows.isEmpty()&&i>scan.last+2)break;
             }
@@ -92,6 +99,11 @@ final class BookText {
             if(stream==null)throw new IOException();
             return PDDocument.load(stream,MemoryUsageSetting.setupMixed(4L<<20).setTempDir(ctx.getCacheDir()));
         }
+    }
+    static FlowText reflow(PDDocument doc,int p)throws IOException{
+        FlowText.Builder flow=new FlowText.Builder();
+        new Rows().lines(doc.getPage(p),flow);
+        return flow.finish();
     }
     static String text(PDDocument doc,int p)throws IOException{
         PDFTextStripper text=new PDFTextStripper();

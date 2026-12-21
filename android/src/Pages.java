@@ -13,6 +13,7 @@ import java.util.concurrent.*;
 /** All descriptor/page operations are serialized. The UI queues only one raster job at a time. */
 final class Pages extends View {
     final Reader host;
+    final Reflow flow;
     final Handler main=new Handler(Looper.getMainLooper());
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     private PdfRenderer pdf;
@@ -28,6 +29,7 @@ final class Pages extends View {
     private final int gap;
     private int lastY;
     private boolean multi;
+    private float touchX,touchY;
     float zoom=1,offset=0,x=0;
     int page,count;
     boolean feed;
@@ -35,7 +37,7 @@ final class Pages extends View {
     int paper,ink;
     final Paint texture=new Paint();
     Pages(Reader owner){
-        super(owner);host=owner;gap=owner.dp(9);
+        super(owner);host=owner;gap=owner.dp(9);flow=new Reflow(this);
         fling=new OverScroller(owner);
         setContentDescription("Страницы книги. Удерживайте для выбора текста.");
         setOnClickListener(v->host.toggleBars());
@@ -45,7 +47,14 @@ final class Pages extends View {
             grain.setPixel(x,y,Color.argb(rand.nextInt(11),92,50,14));
         texture.setShader(new BitmapShader(grain,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT));
         scale=new ScaleGestureDetector(owner,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+            float font;
+            public boolean onScaleBegin(ScaleGestureDetector detector){font=flow.size;return true;}
             public boolean onScale(ScaleGestureDetector d){
+                if(flow.enabled){
+                    font=clamp(font*d.getScaleFactor(),Reflow.MIN,Reflow.MAX);
+                    setFont(Math.round(font));return true;
+                }
+                flow.anchor=-1;
                 float old=zoom;
                 float focus=d.getFocusY()-topPadding();
                 float cy=offset*h(page)+focus;
@@ -61,18 +70,18 @@ final class Pages extends View {
             public boolean onSingleTapUp(MotionEvent e){
                 if(multi)return true;
                 float f=e.getX()/getWidth();
-                if(f<.3f)go(page-1);else if(f>.7f)go(page+1);else performClick();
+                if(f<.3f)turn(-1);else if(f>.7f)turn(1);else performClick();
                 return true;
             }
             public void onLongPress(MotionEvent e){
-                if(!multi)host.extract(hit(e.getY()));
+                if(!multi)host.extract(flow.enabled?page:hit(e.getY()));
             }
             public boolean onScroll(MotionEvent a,MotionEvent b,float dx,float dy){
-                if(!scale.isInProgress()&&!multi)move(dx,dy);
+                if(!flow.enabled&&!scale.isInProgress()&&!multi)move(dx,dy);
                 return true;
             }
             public boolean onFling(MotionEvent a,MotionEvent b,float vx,float vy){
-                if(multi)return false;
+                if(multi||flow.enabled)return false;
                 if(!feed&&zoom==1&&Math.abs(vx)>Math.abs(vy)&&Math.abs(vx)>400){
                     go(page+(vx<0?1:-1));return true;
                 }
@@ -84,9 +93,17 @@ final class Pages extends View {
     }
     public boolean onTouchEvent(MotionEvent e){
         if(count==0)return false;
-        if(e.getActionMasked()==MotionEvent.ACTION_DOWN){fling.forceFinished(true);multi=false;}
+        if(e.getActionMasked()==MotionEvent.ACTION_DOWN){
+            fling.forceFinished(true);multi=false;touchX=e.getX();touchY=e.getY();
+        }
         if(e.getPointerCount()>1)multi=true;
-        scale.onTouchEvent(e);touch.onTouchEvent(e);return true;
+        scale.onTouchEvent(e);touch.onTouchEvent(e);
+        if(flow.enabled&&!multi&&e.getActionMasked()==MotionEvent.ACTION_UP){
+            float dx=touchX-e.getX(),dy=touchY-e.getY();
+            float distance=Math.abs(dx)>Math.abs(dy)?dx:dy;
+            if(Math.abs(distance)>host.dp(48))turn(distance>0?1:-1);
+        }
+        return true;
     }
     public void computeScroll(){
         if(fling.computeScrollOffset()){
@@ -95,23 +112,52 @@ final class Pages extends View {
     }
     static float clamp(float a,float lo,float hi){return Math.min(hi,Math.max(lo,a));}
     float w(int i){
-        float fit=feed?getWidth():Math.min(getWidth(),getHeight()/ratio(i));
+        float fit=feed&&!flow.enabled?getWidth():Math.min(getWidth(),getHeight()/ratio(i));
         return Math.max(1,fit*zoom);
     }
     float ratio(int i){return ratios.getOrDefault(i,ratios.getOrDefault(-1,1.414f));}
     float h(int i){return w(i)*ratio(i);}
     float topPadding(){return feed?0:Math.max(0,(getHeight()-h(page))/2);}
     int hit(float y){
+        if(flow.enabled)return page;
         int p=page;float bottom=h(page)*(1-offset)+topPadding();
         while(feed&&p+1<count&&y>bottom+gap){p++;bottom+=gap+h(p);}
         return p;
     }
-    void go(int n){
+    void setFont(int value){
+        value=Math.max(Reflow.MIN,Math.min(Reflow.MAX,value));
+        if(value==flow.size)return;
+        flow.size=value;flow.layout();host.changed();
+    }
+    void setMode(int which){
+        if(count==0)return;
+        fling.forceFinished(true);
+        if(which==2){
+            if(flow.enabled)return;
+            flow.enabled=true;
+            flow.load(flow.anchor);
+        }else{
+            if(flow.enabled){flow.cancel();flow.release();flow.enabled=false;}
+            else if(feed==(which==1))return;
+            feed=which==1;zoom=1;x=0;move(0,0);
+        }
+        host.changed();
+    }
+    void turn(int direction){
+        if(count==0)return;
+        if(flow.enabled&&flow.turn(direction))return;
+        go(page+direction,direction<0?Reflow.LAST:0);
+    }
+    void go(int n){go(n,0);}
+    private void go(int n,int character){
         if(n<0||n>=count)return;
-        fling.forceFinished(true);page=n;offset=x=0;move(0,0);
+        fling.forceFinished(true);page=n;offset=x=0;
+        if(flow.enabled)flow.load(character);
+        else{flow.anchor=-1;move(0,0);}
     }
     void move(float dx,float dy){
-        if(count==0)return;
+        if(count==0||flow.enabled)return;
+        if(dy!=0)flow.anchor=-1;
         float pos=offset*h(page)+dy;
         if(feed){
             while(pos>=h(page)+gap&&page<count-1){pos-=h(page)+gap;page++;}
@@ -122,7 +168,9 @@ final class Pages extends View {
         x=clamp(x+dx,0,Math.max(0,w(page)-getWidth()));
         invalidate();host.changed();
     }
-    @Override protected void onSizeChanged(int a,int b,int c,int d){if(a>0&&b>0)move(0,0);}
+    @Override protected void onSizeChanged(int a,int b,int c,int d){
+        if(a>0&&b>0){if(flow.enabled)flow.layout();else move(0,0);}
+    }
     void setPaper(int bg,int fg,int theme){
         paper=bg;ink=fg;paint.setColorFilter(null);
         if(theme!=0){
@@ -141,6 +189,9 @@ final class Pages extends View {
     void closePdf(){if(pdf!=null){pdf.close();pdf=null;}}
     void open(Uri uri,int n,float at,float z,float horizontal){
         int gen=++generation;
+        Uri key=uri==null?null:Catalog.key(uri);
+        flow.reset(key!=null&&host.prefs.getBoolean("reflow"+key,false),
+            key==null?-1:host.prefs.getInt("char"+key,-1));
         fling.forceFinished(true);images.clear();ratios.clear();errors.clear();busy=false;
         page=count=0;message=uri==null?"":"Открываю…";invalidate();
         worker.execute(()->{
@@ -162,7 +213,8 @@ final class Pages extends View {
                     page=selected;count=size;offset=at;zoom=clamp(z,1,5);x=horizontal;
                     host.library.remember(uri);
                     message="";
-                    if(getWidth()>0)move(0,0);else host.changed();
+                    if(flow.enabled)flow.load(flow.anchor);
+                    else if(getWidth()>0)move(0,0);else host.changed();
                     invalidate();
                 });
             }catch(Exception e){
@@ -204,7 +256,7 @@ final class Pages extends View {
                 if(result==null)errors.add(index);
                 else{
                     ratios.put(index,r);
-                    if(isShown()&&index>=page&&index<=hit(getHeight()))images.put(index,result);
+                    if(isShown()&&(!flow.enabled||flow.fallback)&&index>=page&&index<=hit(getHeight()))images.put(index,result);
                     else result.recycle();
                 }
                 invalidate();
@@ -217,6 +269,7 @@ final class Pages extends View {
     }
     @Override protected void onDraw(Canvas c){
         if(count==0){label(c,message,getHeight()/2f);return;}
+        if(flow.draw(c))return;
         float y=topPadding()-offset*h(page);
         int last=hit(getHeight());
         images.keySet().removeIf(i->i<page||i>last);
@@ -239,5 +292,8 @@ final class Pages extends View {
         }
     }
     void trim(){fling.forceFinished(true);images.clear();}
-    void dispose(){generation++;images.clear();worker.execute(this::closePdf);worker.shutdown();}
+    void dispose(){
+        generation++;flow.cancel();flow.release();images.clear();
+        worker.execute(this::closePdf);worker.shutdown();
+    }
 }
