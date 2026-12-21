@@ -1,0 +1,24 @@
+# Local reading data and private documents
+*.pdf
+*.tsv
+режим.txt
+*.tmp
+*.bak
+/bench/
+/tmp/
+# Local builds
+*.exe
+*.pdb
+/.tools/
+/security-local/
+/android/build/
+/dist/
+*.jks
+*.keystore
+*.p12
+*.apk
+*.aab
+*.idsig
+local.properties
+*.secret
+/.signing/
